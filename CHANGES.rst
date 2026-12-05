@@ -7,6 +7,19 @@ We use `Semantic Versioning <https://semver.org>`_.
 - New features increase the **minor** version number.
 - Minor changes and bug fixes increase the **patch** version number.
 
+6.3.3 (unreleased)
+------------------
+
+New features:
+
+- Add aggregation of ``FREEBUSY`` periods into merged occupied intervals
+  per ``FBTYPE`` category: ``FreeBusy.freebusy_periods()``,
+  ``FreeBusy.merged_periods()``, ``FreeBusy.merge_freebusy()``,
+  ``Calendar.merged_freebusy()`` and ``vPeriod.merge()``.  Both PERIOD
+  representations (start/end and start/duration) are supported, categories
+  are merged independently and boundary-touching periods are joined by
+  default, with the merged output remaining valid after re-reading.
+
 6.3.2 (2025-11-03)
 ------------------
 

@@ -975,6 +975,81 @@ class vPeriod(TimeBase):
             return True
         return False
 
+    def is_adjacent(self, other):
+        """Whether this period ends exactly where ``other`` starts.
+
+        Two periods are adjacent if they do not overlap but one of them
+        ends at the start of the other.  This is used when merging
+        periods: touching periods describe one continuous occupation
+        because time points themselves take no time.
+
+        .. code-block:: pycon
+
+            >>> from datetime import datetime
+            >>> from icalendar.prop import vPeriod
+            >>> first = vPeriod((datetime(2024, 1, 1, 10), datetime(2024, 1, 1, 11)))
+            >>> second = vPeriod((datetime(2024, 1, 1, 11), datetime(2024, 1, 1, 12)))
+            >>> first.is_adjacent(second)
+            True
+            >>> second.is_adjacent(first)
+            True
+        """
+        return self.end == other.start or other.end == self.start
+
+    @classmethod
+    def merge(cls, periods, *, join_adjacent: bool = True):
+        """Merge overlapping (and, by default, adjacent) periods.
+
+        The periods are merged independently of any property parameters
+        such as ``FBTYPE``; callers that need to keep the categories
+        separate have to group the periods themselves first.
+
+        Periods given by a start time and a duration and periods given by
+        a start and an end time can be mixed freely: every period knows
+        its computed ``start`` and ``end``, so merging always works on
+        the actual time span.  The resulting periods always use the
+        explicit start/end representation, which is the only way to
+        express a union of several spans.
+
+        :param periods: iterable of :class:`vPeriod` instances
+        :param join_adjacent: if ``True`` (the default), periods that
+            only touch, i.e. one ends exactly where the next starts, are
+            joined into one continuous period as well.
+        :returns: a sorted ``list`` of merged :class:`vPeriod` instances
+
+        .. code-block:: pycon
+
+            >>> from datetime import datetime, timedelta
+            >>> from icalendar.prop import vPeriod
+            >>> periods = [
+            ...     vPeriod((datetime(2024, 1, 1, 11), datetime(2024, 1, 1, 12))),
+            ...     vPeriod((datetime(2024, 1, 1, 10), timedelta(hours=1))),
+            ... ]
+            >>> merged = vPeriod.merge(periods)
+            >>> merged[0].start
+            datetime.datetime(2024, 1, 1, 10, 0)
+            >>> merged[0].end
+            datetime.datetime(2024, 1, 1, 12, 0)
+            >>> len(merged)
+            1
+        """
+        ordered = sorted(periods, key=lambda period: (period.start, period.end))
+        merged: list[vPeriod] = []
+        for period in ordered:
+            if not merged:
+                merged.append(period)
+                continue
+            last = merged[-1]
+            if last.overlaps(period) or (join_adjacent and last.is_adjacent(period)):
+                if period.end > last.end:
+                    # Extend the current span.  The result keeps the start
+                    # (and its timezone) of the earliest period and uses
+                    # the explicit start/end representation.
+                    merged[-1] = cls((last.start, period.end))
+            else:
+                merged.append(period)
+        return merged
+
     def to_ical(self):
         if self.by_duration:
             return (

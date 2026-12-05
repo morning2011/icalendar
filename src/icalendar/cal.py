@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from collections import defaultdict
 from datetime import date, datetime, timedelta, tzinfo
-from typing import TYPE_CHECKING, List, NamedTuple, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Iterator, List, NamedTuple, Optional, Tuple, Union
 
 import dateutil.rrule
 import dateutil.tz
@@ -37,6 +37,7 @@ from icalendar.prop import (
     vDDDLists,
     vDDDTypes,
     vDuration,
+    vPeriod,
     vText,
     vUTCOffset,
 )
@@ -45,6 +46,7 @@ from icalendar.tools import is_date, to_datetime
 
 if TYPE_CHECKING:
     from icalendar.alarms import Alarms
+    from icalendar.enums import FBTYPE
 
 
 def get_example(component_directory: str, example_name: str) -> bytes:
@@ -1198,6 +1200,13 @@ class Journal(Component):
     uid = uid_property
 
 
+def _annotate_fbtype(periods: list[vPeriod], fbtype: FBTYPE | str):
+    """Make every period report the ``FBTYPE`` category it was merged for."""
+    for period in periods:
+        period.FBTYPE = fbtype
+    return periods
+
+
 class FreeBusy(Component):
     """
     A "VFREEBUSY" calendar component is a grouping of component
@@ -1228,6 +1237,90 @@ class FreeBusy(Component):
         "RSTATUS",
     )
     uid = uid_property
+
+    def _iter_freebusy_periods(self) -> Iterator[vPeriod]:
+        """Yield all FREEBUSY periods stored on this component."""
+        if "FREEBUSY" not in self:
+            return
+        value = self["FREEBUSY"]
+        periods = value if isinstance(value, list) else [value]
+        yield from periods
+
+    def freebusy_periods(self) -> dict[FBTYPE | str, list[vPeriod]]:
+        """Group the FREEBUSY periods by their ``FBTYPE``.
+
+        Each period is assigned to the category given by its
+        ``FBTYPE`` parameter.  Periods without the parameter default to
+        :attr:`icalendar.FBTYPE.BUSY`, as mandated by :rfc:`5545`.
+        Both representations of a PERIOD value are handled: an explicit
+        start and end, or a start and a duration.
+
+        :returns: a mapping of the ``FBTYPE`` category to the
+            :class:`icalendar.vPeriod` instances of that category, in
+            the order in which they appear on the component.
+        """
+        grouped: dict[FBTYPE | str, list[vPeriod]] = defaultdict(list)
+        for period in self._iter_freebusy_periods():
+            grouped[period.FBTYPE].append(period)
+        return dict(grouped)
+
+    def merged_periods(
+        self, *, join_adjacent: bool = True
+    ) -> dict[FBTYPE | str, list[vPeriod]]:
+        """Return the occupied intervals merged within each ``FBTYPE``.
+
+        This is the summary used by resource booking services: the
+        FREEBUSY view is aggregated into the occupied time ranges per
+        busy category.  The categories are merged independently, so an
+        interval of one ``FBTYPE`` is never joined with an interval of
+        another ``FBTYPE`` even if they cover the same time.
+
+        Periods given by start/duration and periods given by
+        start/end are mixed freely.  Overlapping periods are joined;
+        with ``join_adjacent`` set (the default) periods of the same
+        category that merely touch, i.e. one ends exactly where the next
+        starts, are joined as well, since adjacent half-open intervals
+        ``[start, end)`` together cover one continuous occupation.
+        Set ``join_adjacent`` to ``False`` to keep touching periods
+        separate.
+
+        :param join_adjacent: whether boundary-touching periods of the
+            same category are joined into one continuous period.
+        :returns: a mapping of the ``FBTYPE`` category to a sorted list
+            of merged :class:`icalendar.vPeriod` instances.
+        """
+        return {
+            fbtype: _annotate_fbtype(
+                vPeriod.merge(periods, join_adjacent=join_adjacent), fbtype
+            )
+            for fbtype, periods in self.freebusy_periods().items()
+        }
+
+    def merge_freebusy(self, *, join_adjacent: bool = True) -> FreeBusy:
+        """Replace the FREEBUSY properties with the merged intervals.
+
+        The FREEBUSY properties of this component are removed and one
+        new property is added per ``FBTYPE`` category, containing the
+        merged periods returned by :meth:`merged_periods`.  Every
+        resulting period keeps its category in the ``FBTYPE``
+        parameter and uses the explicit start/end representation, so
+        serializing the component and reading it back restores exactly
+        the same occupied intervals.
+
+        :param join_adjacent: whether boundary-touching periods of the
+            same category are joined into one continuous period.
+        :returns: this component, with its FREEBUSY properties replaced.
+        """
+        merged = self.merged_periods(join_adjacent=join_adjacent)
+        # Remove all existing FREEBUSY properties, including their keys
+        # in the caseless dictionary.
+        for key in [key for key in self.keys() if key.upper() == "FREEBUSY"]:
+            del self[key]
+        for fbtype, periods in merged.items():
+            for period in periods:
+                period.FBTYPE = fbtype
+                self.add("FREEBUSY", period, encode=0)
+        return self
 
 
 class Timezone(Component):
@@ -1980,6 +2073,34 @@ class Calendar(Component):
         Use :py:meth:`Component.add_component`.
         """
         return self.walk("VFREEBUSY")
+
+    def merged_freebusy(
+        self, *, join_adjacent: bool = True
+    ) -> dict[FBTYPE | str, list[vPeriod]]:
+        """Aggregate the occupied intervals of every VFREEBUSY component.
+
+        All FREEBUSY periods of every :class:`FreeBusy` component are
+        collected, grouped by their ``FBTYPE`` and merged.  This gives a
+        resource booking service one summary of the occupied time ranges
+        per busy category across the whole calendar.  Categories are
+        merged independently, and both PERIOD representations (start/end
+        and start/duration) are supported.
+
+        :param join_adjacent: whether boundary-touching periods of the
+            same category are joined into one continuous period.
+        :returns: a mapping of the ``FBTYPE`` category to a sorted list
+            of merged :class:`icalendar.vPeriod` instances.
+        """
+        grouped: dict[FBTYPE | str, list[vPeriod]] = defaultdict(list)
+        for free_busy in self.freebusy:
+            for fbtype, periods in free_busy.freebusy_periods().items():
+                grouped[fbtype].extend(periods)
+        return {
+            fbtype: _annotate_fbtype(
+                vPeriod.merge(periods, join_adjacent=join_adjacent), fbtype
+            )
+            for fbtype, periods in grouped.items()
+        }
 
     def get_used_tzids(self) -> set[str]:
         """The set of TZIDs in use.
