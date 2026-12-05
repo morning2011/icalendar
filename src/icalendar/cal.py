@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from collections import defaultdict
+from copy import deepcopy
 from datetime import date, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, List, NamedTuple, Optional, Tuple, Union
 
@@ -34,6 +35,7 @@ from icalendar.parser_tools import DEFAULT_ENCODING
 from icalendar.prop import (
     TypesFactory,
     tzid_from_tzinfo,
+    vCalAddress,
     vDDDLists,
     vDDDTypes,
     vDuration,
@@ -326,6 +328,131 @@ class Component(CaselessDict):
         if name is not None:
             name = name.upper()
         return self._walk(name, select)
+
+    #####################
+    # Handling of attendees
+
+    #: These parameters of the ATTENDEE property describe the delegation
+    #: of participation to and from other calendar users. They hold lists
+    #: of calendar addresses and are merged when attendees are synchronized.
+    DELEGATION_PARAMETERS = ("DELEGATED-TO", "DELEGATED-FROM")
+
+    def get_attendees(self) -> list[vCalAddress]:
+        """Return all the ATTENDEE properties of this component.
+
+        :returns: The attendees in the order in which they occur
+            in the component.
+        :rtype: list of vCalAddress
+        """
+        attendees = self.get("ATTENDEE", [])
+        if isinstance(attendees, list):
+            return attendees
+        return [attendees]
+
+    @staticmethod
+    def _attendee_identity(attendee: vCalAddress) -> str:
+        """Return the identity of an attendee for comparison.
+
+        The calendar address identifies the calendar user. Its case is
+        insignificant, so attendees are matched by their lowercase address.
+        """
+        return str(attendee).strip().lower()
+
+    @staticmethod
+    def _merge_parameter_values(current, incoming):
+        """Merge two parameter values into one, preserving their order.
+
+        Values that are already present are kept where they are and new
+        values are appended at the end. Values are compared
+        case-insensitively, so duplicates do not occur twice.
+        """
+        def as_list(value):
+            if isinstance(value, (list, tuple)):
+                return list(value)
+            return [value]
+
+        merged = as_list(current)
+        seen = {str(value).lower() for value in merged}
+        for value in as_list(incoming):
+            identity = str(value).lower()
+            if identity not in seen:
+                merged.append(value)
+                seen.add(identity)
+        if len(merged) == 1:
+            # keep the scalar representation of a single value
+            return merged[0]
+        return merged
+
+    def _merge_attendee(self, current: vCalAddress, incoming: vCalAddress):
+        """Merge the parameters of an incoming attendee into an existing one.
+
+        The delegation parameters are merged so that the delegation chain
+        is updated and preserved at the same time. Parameters that already
+        exist on the attendee, such as RSVP, PARTSTAT and SENT-BY, stay
+        untouched, so the receipt attribution is not lost. Parameters that
+        only exist on the incoming attendee are copied over in their
+        original order.
+        """
+        for name, value in incoming.params.items():
+            if name not in current.params:
+                current.params[name] = deepcopy(value)
+            elif (
+                name in self.DELEGATION_PARAMETERS
+                or isinstance(current.params[name], (list, tuple))
+                or isinstance(value, (list, tuple))
+            ):
+                current.params[name] = self._merge_parameter_values(
+                    current.params[name], value
+                )
+            # Existing scalar parameters such as RSVP, PARTSTAT and SENT-BY
+            # are kept as they are: they belong to this attendee's reply.
+
+    def sync_attendees(self, attendees) -> list[vCalAddress]:
+        """Merge attendees from an updated invitation into this component.
+
+        Attendees are matched by their calendar address, independent of
+        case. For each attendee that is already present, the delegation
+        parameters ``DELEGATED-TO`` and ``DELEGATED-FROM`` and other
+        multi-value parameters are merged, while existing parameters such
+        as ``RSVP``, ``PARTSTAT`` and unrelated parameters such as the
+        media type are preserved in their original order. Attendees that
+        are not present yet are appended at the end.
+
+        Since existing attendees are only updated and never removed or
+        overwritten, the delegator, the original attendee and the receipt
+        attribution remain distinguishable when an invitation is imported
+        more than once.
+
+        :param attendees: A component with ``ATTENDEE`` properties, a
+            single attendee, or an iterable of attendees to merge into
+            this component.
+        :returns: The attendees of this component after the merge.
+        :rtype: list of vCalAddress
+        """
+        if isinstance(attendees, Component):
+            attendees = attendees.get_attendees()
+        elif isinstance(attendees, str):
+            # a single attendee, vCalAddress is a string
+            attendees = [attendees]
+        merged = self.get_attendees()
+        index = {}
+        for attendee in merged:
+            index.setdefault(self._attendee_identity(attendee), attendee)
+        for incoming in attendees:
+            if not isinstance(incoming, vCalAddress):
+                # a plain calendar address without parameters
+                incoming = vCalAddress(incoming)
+            identity = self._attendee_identity(incoming)
+            current = index.get(identity)
+            if current is None:
+                current = deepcopy(incoming)
+                index[identity] = current
+                merged.append(current)
+            else:
+                self._merge_attendee(current, incoming)
+        if merged:
+            self["ATTENDEE"] = merged if len(merged) > 1 else merged[0]
+        return merged
 
     #####################
     # Generation

@@ -7,6 +7,13 @@ We use `Semantic Versioning <https://semver.org>`_.
 - New features increase the **minor** version number.
 - Minor changes and bug fixes increase the **patch** version number.
 
+6.4.0 (unreleased)
+------------------
+
+New features:
+
+- Add ``Component.get_attendees`` and ``Component.sync_attendees`` to merge the attendees of an updated invitation by their identity. The synchronization updates the delegation relations (``DELEGATED-TO`` and ``DELEGATED-FROM``) while preserving the existing ``RSVP``, the delegation chain, multi-value parameters, the parameter order, and unrelated parameters such as the media type, so the delegator, the original attendee, and the receipt attribution remain distinguishable after repeated imports.
+
 6.3.2 (2025-11-03)
 ------------------
 
