@@ -25,6 +25,13 @@ from icalendar.error import (
     InvalidCalendar,
     LocalTimezoneMissing,
 )
+from icalendar.interval import (
+    Interval,
+    TimeInterval,
+    calendar_intervals,
+    event_interval,
+    merge_intervals,
+)
 
 # Parameters and helper methods for splitting and joining string with escaped
 # chars.
@@ -124,5 +131,10 @@ __all__ = [
     "vSkip",
     "RELTYPE",
     "ROLE",
-    "FeatureWillBeRemovedInFutureVersion"
+    "FeatureWillBeRemovedInFutureVersion",
+    "TimeInterval",
+    "Interval",
+    "event_interval",
+    "calendar_intervals",
+    "merge_intervals",
 ]

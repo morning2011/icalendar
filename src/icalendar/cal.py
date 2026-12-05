@@ -29,6 +29,7 @@ from icalendar.attr import (
 )
 from icalendar.caselessdict import CaselessDict
 from icalendar.error import IncompleteComponent, InvalidCalendar
+from icalendar.interval import TimeInterval, calendar_intervals
 from icalendar.parser import Contentline, Contentlines, Parameters, q_join, q_split
 from icalendar.parser_tools import DEFAULT_ENCODING
 from icalendar.prop import (
@@ -898,6 +899,58 @@ class Event(Component):
     def end(self, end: date | datetime | None):
         """Set the end."""
         self.DTEND = end
+
+    @property
+    def interval(self) -> TimeInterval:
+        """The unified half-open time interval ``[start, end)`` of the event.
+
+        This resolves ``DTSTART`` alone, explicit ``DTEND`` and ``DURATION``
+        into one :class:`~icalendar.interval.TimeInterval` with consistent
+        exclusive end semantics, so resource occupancy queries can treat all
+        events uniformly.  It is equivalent to
+        ``TimeInterval(self.start, self.end)`` and uses the same validated
+        end resolution as :attr:`end`.
+
+        For an all-day event the end is the exclusive first day after the
+        occupied days: a single all-day event with only ``DTSTART`` has an
+        interval of ``[date, date + 1 day)``, and a multi-day event with
+        ``DTEND;VALUE=DATE`` ends at that exclusive ``DTEND`` date.  A
+        ``DATE-TIME`` event without an end keeps the compatible zero-length
+        interval ``[dt, dt)``.
+
+        >>> from datetime import date
+        >>> from icalendar import Event
+        >>> event = Event()
+        >>> event.start = date(2026, 1, 1)
+        >>> event.end = date(2026, 1, 3)
+        >>> event.interval
+        TimeInterval(start=datetime.date(2026, 1, 1), end=datetime.date(2026, 1, 3))
+        >>> event.interval.duration
+        datetime.timedelta(days=2)
+
+        The same interval is produced when the end is expressed with
+        ``DURATION`` instead of ``DTEND``:
+
+        >>> from datetime import timedelta
+        >>> other = Event()
+        >>> other.start = date(2026, 1, 1)
+        >>> other.DURATION = timedelta(days=2)
+        >>> other.interval == event.interval
+        True
+
+        See :mod:`icalendar.interval` for containment, overlap and merging
+        helpers used by occupancy queries.
+        """
+        return TimeInterval(self.start, self.end)
+
+    def get_interval(self) -> TimeInterval:
+        """Return :attr:`interval`; provided as a method-style accessor."""
+        return self.interval
+
+    @property
+    def time_interval(self) -> TimeInterval:
+        """Alias for :attr:`interval` -- the unified ``[start, end)`` interval."""
+        return self.interval
 
     X_MOZ_SNOOZE_TIME = _X_MOZ_SNOOZE_TIME
     X_MOZ_LASTACK = _X_MOZ_LASTACK
@@ -1962,6 +2015,36 @@ class Calendar(Component):
         return self.walk("VEVENT")
 
     @property
+    def intervals(self) -> list[TimeInterval]:
+        """The unified ``[start, end)`` intervals of all events in the calendar.
+
+        This is the occupancy-query view of :attr:`events`: each
+        :class:`~icalendar.cal.Event` is normalized to a
+        :class:`~icalendar.interval.TimeInterval` with consistent exclusive
+        end semantics, regardless of whether its end is given by ``DTEND``,
+        ``DURATION`` or omitted (``DTSTART`` alone).
+
+        >>> from datetime import date, datetime, timedelta
+        >>> from icalendar import Calendar, Event
+        >>> calendar = Calendar()
+        >>> all_day = Event()
+        >>> all_day.uid = "one"
+        >>> all_day.start = date(2026, 1, 1)
+        >>> all_day.end = date(2026, 1, 2)
+        >>> timed = Event()
+        >>> timed.uid = "two"
+        >>> timed.start = datetime(2026, 1, 1, 10, 0)
+        >>> timed.DURATION = timedelta(hours=1)
+        >>> calendar.add_component(all_day)
+        >>> calendar.add_component(timed)
+        >>> for interval in calendar.intervals:
+        ...     print(f"{interval.start} {interval.end}")
+        2026-01-01 2026-01-02
+        2026-01-01 10:00:00 2026-01-01 11:00:00
+        """
+        return calendar_intervals(self)
+
+    @property
     def todos(self) -> list[Todo]:
         """All todo components in the calendar.
 
@@ -2192,6 +2275,7 @@ __all__ = [
     "FreeBusy",
     "IncompleteComponent",
     "Journal",
+    "TimeInterval",
     "Timezone",
     "TimezoneDaylight",
     "TimezoneStandard",

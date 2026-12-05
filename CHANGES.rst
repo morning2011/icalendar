@@ -7,6 +7,27 @@ We use `Semantic Versioning <https://semver.org>`_.
 - New features increase the **minor** version number.
 - Minor changes and bug fixes increase the **patch** version number.
 
+6.4.0 (unreleased)
+------------------
+
+New features:
+
+- Add :mod:`icalendar.interval` with the :class:`~icalendar.interval.TimeInterval`
+  half-open ``[start, end)`` interval type (a tuple subclass with ``start``/``end``,
+  ``contains``, ``overlaps``, ``intersection``, ``union``, ``iter_dates`` and
+  ``as_datetime_interval``) and the :func:`~icalendar.interval.event_interval`,
+  :func:`~icalendar.interval.calendar_intervals` and
+  :func:`~icalendar.interval.merge_intervals` helpers for resource occupancy
+  queries.
+- Add :attr:`icalendar.cal.Event.interval` (with the
+  :attr:`~icalendar.cal.Event.time_interval` alias and
+  :meth:`~icalendar.cal.Event.get_interval` accessor) and
+  :attr:`icalendar.cal.Calendar.intervals`.  Events expressed with ``DTSTART``
+  alone, explicit ``DTEND`` or ``DURATION`` resolve to the same exclusive end
+  semantics: all-day ends follow the exclusive-date rule so cross-day events do
+  not occupy an extra day, while ``DATE-TIME`` events without an end keep the
+  compatible zero-length interval at their start.
+
 6.3.2 (2025-11-03)
 ------------------
 

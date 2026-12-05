@@ -43,6 +43,12 @@ icalendar.error
 .. automodule:: icalendar.error
    :members:
 
+icalendar.interval
+++++++++++++++++++
+
+.. automodule:: icalendar.interval
+   :members:
+
 icalendar.param
 +++++++++++++++
 
