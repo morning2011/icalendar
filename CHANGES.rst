@@ -7,6 +7,13 @@ We use `Semantic Versioning <https://semver.org>`_.
 - New features increase the **minor** version number.
 - Minor changes and bug fixes increase the **patch** version number.
 
+6.4.0 (unreleased)
+------------------
+
+New features:
+
+- Add :mod:`icalendar.instance_index` (also importable as :mod:`icalendar.sync` or :mod:`icalendar.instances`): a stateful instance index for calendar synchronization. It groups a recurring master ``VEVENT`` with its ``RECURRENCE-ID`` exceptions by ``UID``, preserves the original instance identity (the ``RECURRENCE-ID``), derives the effective meeting time and properties from the newest exception (``SEQUENCE``, then ``DTSTAMP``, then import order), supports rescheduling, cancellation and later-version override, and keeps ``STATUS:CANCELLED`` tombstones so repeated imports or older snapshots do not resurrect cancelled instances. The full revision history and JSON state can be serialized and restored, and the original master component remains accessible for traceable attributes. Add the ``recurrence_id`` and ``status`` properties to ``Event`` and the ``Calendar.instance_index()`` shortcut.
+
 6.3.2 (2025-11-03)
 ------------------
 

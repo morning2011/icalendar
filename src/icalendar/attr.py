@@ -685,6 +685,57 @@ Examples:
 )
 
 
+def _get_status(self: Component) -> Optional[str]:
+    """The ``STATUS`` property value as a string, or ``None`` when absent.
+
+    For a ``VEVENT`` the value is typically one of ``TENTATIVE``,
+    ``CONFIRMED`` or ``CANCELLED``.
+    """
+    result = self.get("STATUS")
+    if result is None or result == []:
+        return None
+    if isinstance(result, list):
+        result = result[0]
+    return str(result)
+
+
+status_property = property(_get_status)
+
+
+def _get_recurrence_id(self: Component) -> Optional[Union[date, datetime]]:
+    """The ``RECURRENCE-ID`` value identifying the original occurrence.
+
+    The returned value is a :class:`datetime.date` for all-day instances or
+    a time-zone aware/naive :class:`datetime` for timed instances.  It is
+    ``None`` for the master component, which carries no ``RECURRENCE-ID``.
+
+    Example:
+
+        >>> from datetime import datetime, timezone
+        >>> from icalendar import Event
+        >>> event = Event()
+        >>> event.add("UID", "meeting")
+        >>> event.add("DTSTAMP", datetime(2026, 1, 1, tzinfo=timezone.utc))
+        >>> event.add("RECURRENCE-ID", datetime(2026, 1, 12, 9, 0))
+        >>> event.recurrence_id
+        datetime.datetime(2026, 1, 12, 9, 0)
+    """
+    result = self.get("RECURRENCE-ID")
+    if result is None or result == []:
+        return None
+    if isinstance(result, list):
+        result = result[0]
+    value = getattr(result, "dt", result)
+    if isinstance(value, tuple):
+        # A PERIOD value references the instance via its start.
+        value = value[0]
+    if isinstance(value, (date, datetime)):
+        return value
+    return None
+
+
+recurrence_id_property = property(_get_recurrence_id)
+
 
 __all__ = [
     "categories_property",
@@ -692,9 +743,12 @@ __all__ = [
     "exdates_property",
     "multi_language_text_property",
     "rdates_property",
+    "recurrence_id_property",
     "rrules_property",
     "sequence_property",
+    "status_property",
     "single_int_property",
     "single_utc_property",
+    "single_string_property",
     "uid_property",
 ]

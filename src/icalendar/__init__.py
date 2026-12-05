@@ -63,6 +63,30 @@ from icalendar.prop import (
 # Switching the timezone provider
 from icalendar.timezone import use_pytz, use_zoneinfo
 
+# Recurring-meeting instance index / calendar synchronization
+from icalendar.instance_index import (
+    CalendarSync,
+    EventIndex,
+    EventInstance,
+    EventSeries,
+    ImportReport,
+    Instance,
+    InstanceIdentity,
+    InstanceIndex,
+    InstanceKey,
+    InstanceRevision,
+    InstanceStore,
+    MeetingIndex,
+    MeetingInstance,
+    MeetingSeries,
+    Revision,
+    build_instance_index,
+    index_calendar,
+    organize_instances,
+    sync_calendar,
+    sync_calendars,
+)
+
 from .version import __version__, __version_tuple__, version, version_tuple
 
 __all__ = [
@@ -124,5 +148,26 @@ __all__ = [
     "vSkip",
     "RELTYPE",
     "ROLE",
-    "FeatureWillBeRemovedInFutureVersion"
+    "FeatureWillBeRemovedInFutureVersion",
+    # Recurring-meeting instance index / calendar synchronization
+    "InstanceIndex",
+    "Instance",
+    "InstanceIdentity",
+    "InstanceKey",
+    "InstanceRevision",
+    "Revision",
+    "EventSeries",
+    "MeetingSeries",
+    "MeetingInstance",
+    "EventInstance",
+    "ImportReport",
+    "CalendarSync",
+    "EventIndex",
+    "MeetingIndex",
+    "InstanceStore",
+    "build_instance_index",
+    "index_calendar",
+    "sync_calendar",
+    "sync_calendars",
+    "organize_instances",
 ]

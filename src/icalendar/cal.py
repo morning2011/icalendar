@@ -20,11 +20,13 @@ from icalendar.attr import (
     exdates_property,
     multi_language_text_property,
     rdates_property,
+    recurrence_id_property,
     rrules_property,
     sequence_property,
     single_int_property,
     single_string_property,
     single_utc_property,
+    status_property,
     uid_property,
 )
 from icalendar.caselessdict import CaselessDict
@@ -908,6 +910,8 @@ class Event(Component):
     exdates = exdates_property
     rrules = rrules_property
     uid = uid_property
+    recurrence_id = recurrence_id_property
+    status = status_property
 
 
 class Todo(Component):
@@ -1960,6 +1964,36 @@ class Calendar(Component):
         New Year's Day
         """
         return self.walk("VEVENT")
+
+    def instance_index(self, *, source: Optional[str] = None):
+        """Build an :class:`~icalendar.instance_index.InstanceIndex` for this calendar.
+
+        The index groups the master ``VEVENT`` and its ``RECURRENCE-ID``
+        exceptions by ``UID`` and resolves each recurrence instance with
+        version-aware exception overrides and cancellation tombstones.
+
+        >>> from icalendar import Calendar
+        >>> calendar = Calendar.from_ical(
+        ...     b"BEGIN:VCALENDAR\\n"
+        ...     b"VERSION:2.0\\n"
+        ...     b"BEGIN:VEVENT\\n"
+        ...     b"UID:meeting@example.com\\n"
+        ...     b"DTSTAMP:20260101T000000Z\\n"
+        ...     b"DTSTART:20260105T090000\\n"
+        ...     b"SUMMARY:Weekly meeting\\n"
+        ...     b"RRULE:FREQ=WEEKLY\\n"
+        ...     b"END:VEVENT\\n"
+        ...     b"END:VCALENDAR\\n"
+        ... )
+        >>> index = calendar.instance_index()
+        >>> index.uids
+        ['meeting@example.com']
+        >>> index.active_instances()[0].summary
+        'Weekly meeting'
+        """
+        from icalendar.instance_index import InstanceIndex
+
+        return InstanceIndex(self, source=source)
 
     @property
     def todos(self) -> list[Todo]:

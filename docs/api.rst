@@ -43,6 +43,17 @@ icalendar.error
 .. automodule:: icalendar.error
    :members:
 
+icalendar.instance_index
+++++++++++++++++++++++++
+
+Recurring-meeting instance index and calendar synchronization: group the
+master ``VEVENT`` and its ``RECURRENCE-ID`` exceptions by ``UID``, keep the
+original instance identity, resolve the effective time from the newest
+exception, and retain cancellation tombstones across repeated imports.
+
+.. automodule:: icalendar.instance_index
+   :members:
+
 icalendar.param
 +++++++++++++++
 
