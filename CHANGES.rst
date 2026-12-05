@@ -7,6 +7,18 @@ We use `Semantic Versioning <https://semver.org>`_.
 - New features increase the **minor** version number.
 - Minor changes and bug fixes increase the **patch** version number.
 
+Unreleased
+----------
+
+New features:
+
+- Support offline export interconversion of ``ATTACH`` properties between URI references and inline binary content. Binary attachments are written with ``VALUE=BINARY;ENCODING=BASE64`` and their media type parameter, while URI attachments keep their default ``VALUE=URI`` form.
+
+Bug fixes:
+
+- Keep the value of a binary attachment as raw bytes so arbitrary octets are no longer decoded as text and survive a serialize/parse round-trip unchanged.
+- Preserve empty binary attachments instead of dropping them.
+
 6.3.2 (2025-11-03)
 ------------------
 

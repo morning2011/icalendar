@@ -73,22 +73,42 @@ WEEKDAY_RULE = re.compile(
 
 
 class vBinary:
-    """Binary property values are base 64 encoded."""
+    """Binary property values are base 64 encoded.
+
+    The raw binary octets are kept in :attr:`obj` as :class:`bytes`, so
+    arbitrary binary data (including byte sequences that are not valid
+    UTF-8 and empty attachments) survives a serialize/parse round-trip
+    without being mangled into text.
+
+    Every binary value carries the ``ENCODING=BASE64`` and
+    ``VALUE=BINARY`` property parameters as required by :rfc:`5545`.
+    """
 
     params: Parameters
 
     def __init__(self, obj):
-        self.obj = to_unicode(obj)
+        if isinstance(obj, str):
+            obj = obj.encode("utf-8")
+        elif not isinstance(obj, bytes):
+            obj = bytes(obj)
+        self.obj = obj
         self.params = Parameters(encoding="BASE64", value="BINARY")
 
     def __repr__(self):
         return f"vBinary({self.to_ical()})"
 
     def to_ical(self):
-        return binascii.b2a_base64(self.obj.encode("utf-8"))[:-1]
+        return binascii.b2a_base64(self.obj)[:-1]
 
     @staticmethod
     def from_ical(ical):
+        if isinstance(ical, vBinary):
+            return ical.obj
+        if isinstance(ical, str):
+            try:
+                ical = ical.encode("ascii")
+            except UnicodeEncodeError:
+                raise ValueError("Not valid base 64 encoding.") from None
         try:
             return base64.b64decode(ical)
         except (ValueError, UnicodeError):

@@ -34,6 +34,7 @@ from icalendar.parser_tools import DEFAULT_ENCODING
 from icalendar.prop import (
     TypesFactory,
     tzid_from_tzinfo,
+    vBinary,
     vDDDLists,
     vDDDTypes,
     vDuration,
@@ -176,6 +177,11 @@ class Component(CaselessDict):
         if isinstance(value, types_factory.all_types):
             # Don't encode already encoded values.
             obj = value
+        elif name.upper() == "ATTACH" and isinstance(value, bytes):
+            # Raw octets are inline binary content: they must be
+            # base64 encoded with VALUE=BINARY;ENCODING=BASE64 instead
+            # of being passed to the default URI type.
+            obj = vBinary(value)
         else:
             klass = types_factory.for_property(name)
             obj = klass(value)
@@ -255,6 +261,11 @@ class Component(CaselessDict):
         if isinstance(value, vDDDLists):
             # TODO: Workaround unfinished decoding
             return value
+        if isinstance(value, vBinary):
+            # The default type of e.g. ATTACH is URI, but an inline binary
+            # attachment is parsed as a vBinary. Decode it with its own type
+            # so the raw octets are returned instead of the base64 text.
+            return vBinary.from_ical(value)
         decoded = types_factory.from_ical(name, value)
         # TODO: remove when proper decoded is implemented in every prop.* class
         # Workaround to decode vText properly
@@ -356,6 +367,27 @@ class Component(CaselessDict):
         properties.append(("END", vText(self.name).to_ical()))
         return properties
 
+    @staticmethod
+    def _get_property_factory(name, params):
+        """Return the value type class for a parsed property.
+
+        ``ATTACH`` has two valid forms: a URI reference (the default,
+        ``VALUE=URI``) and inline binary content
+        (``VALUE=BINARY;ENCODING=BASE64``). Its registered default type is
+        URI, so without an explicit override the base64 payload would be
+        parsed as text and the raw octets lost. Other properties keep
+        their registered default type, which already knows how to honor
+        the ``VALUE`` parameter itself.
+        """
+        if name.upper() == "ATTACH":
+            value_type = params.get("value")
+            if value_type is not None and value_type in types_factory:
+                return types_factory[value_type]
+            if params.get("encoding", "").upper() == "BASE64":
+                # Some producers omit VALUE=BINARY but still send base64.
+                return types_factory["binary"]
+        return types_factory.for_property(name)
+
     @classmethod
     def from_ical(cls, st, multiple=False):
         """Populates the component recursively from a string."""
@@ -409,7 +441,7 @@ class Component(CaselessDict):
                     tzp.cache_timezone_component(component)
             # we are adding properties to the current top of the stack
             else:
-                factory = types_factory.for_property(name)
+                factory = cls._get_property_factory(name, params)
                 component = stack[-1] if stack else None
                 if not component:
                     # only accept X-COMMENT at the end of the .ics file
