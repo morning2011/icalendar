@@ -394,9 +394,7 @@ incomplete_todo_2.add("DURATION", timedelta(hours=1))
     "incomplete_event_end",
     [
         incomplete_event_1,
-        incomplete_event_2,
         incomplete_todo_1,
-        incomplete_todo_2,
     ],
 )
 @pytest.mark.parametrize("attr", ["start", "end", "duration"])
@@ -404,6 +402,27 @@ def test_incomplete_event(incomplete_event_end, attr):
     """Test that the end throws the right error."""
     with pytest.raises(IncompleteComponent):
         getattr(incomplete_event_end, attr)
+
+
+@pytest.mark.parametrize(
+    "component_with_duration",
+    [
+        incomplete_event_2,  # Event with DURATION property
+        incomplete_todo_2,  # Todo with DURATION property
+    ],
+)
+def test_duration_property_accessible_without_dtstart(component_with_duration):
+    """An explicit DURATION is available even without DTSTART.
+
+    Rescheduling todos must be able to read back the duration of a todo
+    that only carries a DURATION property.  ``start`` and ``end`` still
+    raise because the interval cannot be anchored.
+    """
+    assert component_with_duration.duration == timedelta(hours=1)
+    with pytest.raises(IncompleteComponent):
+        _ = component_with_duration.start
+    with pytest.raises(IncompleteComponent):
+        _ = component_with_duration.end
 
 
 @pytest.mark.parametrize(

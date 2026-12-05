@@ -692,6 +692,152 @@ Instead use the duration property (lower case).
 """
 
 
+#######################################################################
+# Editing the start / end / duration of VEVENT and VTODO components
+#
+# A scheduled component can express its deadline in one of two mutually
+# exclusive ways (RFC 5545):
+#
+# * ``DTSTART`` together with an end property (``DTEND`` for VEVENT,
+#   ``DUE`` for VTODO), or
+# * ``DTSTART`` together with ``DURATION``.
+#
+# A VTODO may additionally have a ``DUE`` or ``DURATION`` without a
+# ``DTSTART``.  The locking helpers below edit one of the three time
+# quantities while keeping the other quantity (start, end or duration)
+# unchanged and they always remove the conflicting end/duration
+# property so that a serialized component never contains both
+# ``DUE``/``DTEND`` and ``DURATION``.
+
+
+def _get_component_duration(component: Component, end_property: str) -> timedelta:
+    """Return the effective duration of an Event or Todo.
+
+    An explicit ``DURATION`` property always wins.  Otherwise the duration
+    is calculated from start and end.  A VTODO that only has ``DUE`` (no
+    ``DTSTART``) denotes a single point in time and has a duration of zero.
+    """
+    if "DURATION" in component:
+        duration = component.DURATION
+        if duration is not None:
+            return duration
+    if end_property == "DUE" and "DUE" in component and "DTSTART" not in component:
+        return timedelta(0)
+    return component.end - component.start
+
+
+def _validate_date_duration(start, duration: timedelta) -> None:
+    """Raise :class:`InvalidCalendar` if a DATE start uses a sub-day duration."""
+    if (
+        start is not None
+        and is_date(start)
+        and not isinstance(start, datetime)
+        and duration.seconds != 0
+    ):
+        raise InvalidCalendar(
+            "When DTSTART is a date, DURATION must be of days or weeks."
+        )
+
+
+def _set_duration_locked(
+    component: Component,
+    duration: Optional[timedelta],
+    locked: str,
+    end_property: str,
+) -> None:
+    """Set ``DURATION`` while keeping either start or end locked."""
+    if duration is None:
+        # Convert the currently effective duration into an explicit DURATION.
+        if "DURATION" not in component:
+            component.DURATION = _get_component_duration(component, end_property)
+        return
+    if not isinstance(duration, timedelta):
+        raise TypeError(f"Use timedelta, not {type(duration).__name__}.")
+    if locked not in ("start", "end"):
+        raise ValueError(f"locked must be 'start' or 'end', not {locked!r}")
+
+    start = component.DTSTART
+    _validate_date_duration(start, duration)
+
+    if locked == "start":
+        # Keep DTSTART and express the new end as start + duration.
+        if start is None:
+            raise IncompleteComponent(
+                "Cannot set duration without DTSTART. Set the start first."
+            )
+        component.pop(end_property, None)
+        component.DURATION = duration
+    else:  # locked == "end"
+        # Keep the (possibly computed) end instant and move DTSTART so that
+        # end - start == duration.
+        current_end = component.end
+        component.DTSTART = current_end - duration
+        component.pop(end_property, None)
+        component.DURATION = duration
+
+
+def _set_start_locked(
+    component: Component,
+    start: Optional[date | datetime],
+    locked: Optional[str],
+    end_property: str,
+) -> None:
+    """Set ``DTSTART`` while keeping duration or the end property locked."""
+    if locked is None:
+        # Auto-detect the representation the component already uses.
+        if "DURATION" in component:
+            locked = "duration"
+        elif end_property in component:
+            locked = "end"
+        else:
+            locked = "duration"
+    if locked not in ("duration", "end"):
+        raise ValueError(f"locked must be 'duration', 'end', or None, not {locked!r}")
+
+    if locked == "duration":
+        # Keep DURATION; the end (computed from start + duration) moves with start.
+        current_duration = (
+            _get_component_duration(component, end_property)
+            if ("DURATION" in component or end_property in component)
+            else None
+        )
+        component.DTSTART = start
+        if current_duration is not None:
+            component.pop(end_property, None)
+            component.DURATION = current_duration
+    else:  # locked == "end"
+        # Keep the (possibly computed) end instant fixed; the duration changes.
+        current_end = component.end
+        component.DTSTART = start
+        component.pop("DURATION", None)
+        setattr(component, end_property, current_end)
+
+
+def _set_end_locked(
+    component: Component,
+    end: Optional[date | datetime],
+    locked: str,
+    end_property: str,
+) -> None:
+    """Set the end property (``DTEND``/``DUE``) keeping start or duration locked."""
+    if locked not in ("start", "duration"):
+        raise ValueError(f"locked must be 'start' or 'duration', not {locked!r}")
+    if end is None:
+        setattr(component, end_property, None)
+        return
+
+    if locked == "start":
+        # Keep DTSTART; the calculated duration changes.
+        component.pop("DURATION", None)
+        setattr(component, end_property, end)
+    else:  # locked == "duration"
+        # Keep the duration fixed and move DTSTART so that end - start == duration.
+        current_duration = _get_component_duration(component, end_property)
+        component.DTSTART = end - current_duration
+        component.pop(end_property, None)
+        component.DURATION = current_duration
+
+
 class Event(Component):
     """
     A "VEVENT" calendar component is a grouping of component
@@ -837,10 +983,74 @@ class Event(Component):
     def duration(self) -> timedelta:
         """The duration of the VEVENT.
 
-        This duration is calculated from the start and end of the event.
-        You cannot set the duration as it is unclear what happens to start and end.
+        An explicit ``DURATION`` property is returned as-is.  Otherwise the
+        duration is calculated from ``DTSTART`` and ``DTEND``
+        (``self.end - self.start``).
+
+        Assigning a :class:`~datetime.timedelta` sets the ``DURATION``
+        property while keeping ``DTSTART`` locked and removes ``DTEND``;
+        use :meth:`set_duration` to keep the end locked instead.
         """
-        return self.end - self.start
+        return _get_component_duration(self, "DTEND")
+
+    @duration.setter
+    def duration(self, value: timedelta):
+        if not isinstance(value, timedelta):
+            raise TypeError(f"Use timedelta, not {type(value).__name__}.")
+        _set_duration_locked(self, value, "start", "DTEND")
+
+    def set_duration(
+        self,
+        duration: Optional[timedelta],
+        locked: str = "start",
+    ) -> Event:
+        """Set the duration of the event relative to start or end.
+
+        :param duration: The new duration, or ``None`` to convert the
+            currently calculated duration into an explicit ``DURATION``.
+        :param locked: ``"start"`` (default) keeps ``DTSTART`` and replaces
+            ``DTEND`` with ``DURATION``; ``"end"`` keeps the end instant and
+            moves ``DTSTART`` backwards by the duration.
+        :returns: This component, for convenient chaining.
+        :raises TypeError: If ``duration`` is not a :class:`timedelta`.
+        :raises ValueError: If ``locked`` is neither ``"start"`` nor ``"end"``.
+        :raises InvalidCalendar: For a DATE ``DTSTART`` with a sub-day duration.
+        """
+        _set_duration_locked(self, duration, locked, "DTEND")
+        return self
+
+    def set_start(
+        self,
+        start: Optional[date | datetime],
+        locked: Optional[str] = None,
+    ) -> Event:
+        """Set ``DTSTART`` with explicit locking behavior.
+
+        :param start: The new start value, or ``None`` to remove ``DTSTART``.
+        :param locked: ``"duration"`` keeps ``DURATION`` (the end moves with
+            the start), ``"end"`` keeps ``DTEND`` (the duration changes),
+            or ``None`` (default) auto-detects the representation already
+            present in the component.
+        :returns: This component, for convenient chaining.
+        """
+        _set_start_locked(self, start, locked, "DTEND")
+        return self
+
+    def set_end(
+        self,
+        end: Optional[date | datetime],
+        locked: str = "start",
+    ) -> Event:
+        """Set ``DTEND`` with explicit locking behavior.
+
+        :param end: The new end value, or ``None`` to remove ``DTEND``.
+        :param locked: ``"start"`` (default) keeps ``DTSTART`` and removes
+            ``DURATION``; ``"duration"`` keeps the duration and moves
+            ``DTSTART`` so that the interval ends at ``end``.
+        :returns: This component, for convenient chaining.
+        """
+        _set_end_locked(self, end, locked, "DTEND")
+        return self
 
     @property
     def start(self) -> date | datetime:
@@ -1071,10 +1281,283 @@ class Todo(Component):
     def duration(self) -> timedelta:
         """The duration of the VTODO.
 
-        This duration is calculated from the start and end of the Todo.
-        You cannot set the duration as it is unclear what happens to start and end.
+        An explicit ``DURATION`` property is returned as-is, even when there
+        is no ``DTSTART``.  Otherwise the duration is calculated from
+        ``DTSTART`` and ``DUE`` (``self.end - self.start``).  A todo that has
+        a ``DUE`` but no ``DTSTART`` marks a single point in time and has a
+        duration of :class:`datetime.timedelta` ``(0)``.
+
+        Assigning a :class:`~datetime.timedelta` sets the ``DURATION``
+        property while keeping ``DTSTART`` locked and removes ``DUE``;
+        use :meth:`set_duration` to keep the due time locked instead.
+
+        Examples:
+
+        >>> from datetime import datetime, timedelta
+        >>> from icalendar import Todo
+        >>> todo = Todo.from_ical(
+        ...     "BEGIN:VTODO\\n"
+        ...     "UID:1\\n"
+        ...     "DTSTAMP:20250101T000000Z\\n"
+        ...     "DTSTART:20260101T090000\\n"
+        ...     "DUE:20260101T170000\\n"
+        ...     "END:VTODO"
+        ... )
+        >>> todo.duration
+        datetime.timedelta(seconds=28800)
+        >>> _ = todo.reschedule(datetime(2026, 2, 1, 17, 0))
+        >>> todo["DUE"].dt
+        datetime.datetime(2026, 2, 1, 17, 0)
+        >>> "DURATION" in todo
+        False
         """
-        return self.end - self.start
+        return _get_component_duration(self, "DUE")
+
+    @duration.setter
+    def duration(self, value: timedelta):
+        if not isinstance(value, timedelta):
+            raise TypeError(f"Use timedelta, not {type(value).__name__}.")
+        _set_duration_locked(self, value, "start", "DUE")
+
+    def set_duration(
+        self,
+        duration: Optional[timedelta],
+        locked: str = "start",
+    ) -> Todo:
+        """Set the duration of the todo relative to its start or due time.
+
+        The property combination of the todo is switched to
+        ``DTSTART`` + ``DURATION`` and any existing ``DUE`` is removed, so
+        that ``DUE`` and ``DURATION`` are never serialized together.
+
+        :param duration: The new duration, or ``None`` to convert the
+            currently effective duration into an explicit ``DURATION``
+            property.
+        :param locked: ``"start"`` (default) keeps ``DTSTART`` and adjusts
+            the end; ``"end"`` keeps the due instant and moves ``DTSTART`` so
+            that the end minus ``DTSTART`` equals the new duration.
+        :returns: This todo, for convenient chaining.
+        :raises TypeError: If ``duration`` is not a :class:`timedelta`.
+        :raises ValueError: If ``locked`` is neither ``"start"`` nor ``"end"``.
+        :raises IncompleteComponent: If ``locked="start"`` but there is no
+            ``DTSTART``.
+        :raises InvalidCalendar: For a DATE ``DTSTART`` with a sub-day duration.
+        """
+        _set_duration_locked(self, duration, locked, "DUE")
+        return self
+
+    def set_start(
+        self,
+        start: Optional[date | datetime],
+        locked: Optional[str] = None,
+    ) -> Todo:
+        """Set ``DTSTART`` with explicit locking behavior.
+
+        :param start: The new start value, or ``None`` to remove ``DTSTART``.
+        :param locked: ``"duration"`` keeps ``DURATION`` (the due time moves
+            with the start), ``"end"`` keeps ``DUE`` (the calculated duration
+            changes), or ``None`` (default) auto-detects the representation
+            already present (``DURATION`` wins, then ``DUE``, otherwise
+            ``"duration"``).
+        :returns: This todo, for convenient chaining.
+        """
+        _set_start_locked(self, start, locked, "DUE")
+        return self
+
+    def set_end(
+        self,
+        end: Optional[date | datetime],
+        locked: str = "start",
+    ) -> Todo:
+        """Set ``DUE`` with explicit locking behavior.
+
+        :param end: The new due value, or ``None`` to remove ``DUE``.
+        :param locked: ``"start"`` (default) keeps ``DTSTART`` and removes
+            ``DURATION``, keeping the ``DTSTART`` + ``DUE`` combination;
+            ``"duration"`` keeps the duration and moves ``DTSTART`` so that
+            the interval ends at ``end``, producing the ``DTSTART`` +
+            ``DURATION`` combination.
+        :returns: This todo, for convenient chaining.
+        """
+        _set_end_locked(self, end, locked, "DUE")
+        return self
+
+    def reschedule(
+        self,
+        due: Optional[date | datetime] = None,
+        duration: Optional[timedelta] = None,
+        *,
+        start: Optional[date | datetime] = None,
+        end: Optional[date | datetime] = None,
+        preserve: Optional[str] = "auto",
+        new_due: Optional[date | datetime] = None,
+        new_duration: Optional[timedelta] = None,
+        new_start: Optional[date | datetime] = None,
+        new_end: Optional[date | datetime] = None,
+    ) -> Todo:
+        """Reschedule the todo while preserving its deadline property combination.
+
+        A VTODO can express its deadline with different property
+        combinations, and rescheduling keeps the combination the todo
+        already uses unless ``preserve`` asks for another one:
+
+        * ``DTSTART`` + ``DUE`` (a todo with a fixed start and due time):
+          the new due time replaces ``DUE`` and ``DTSTART`` stays locked.
+        * ``DTSTART`` + ``DURATION`` (a todo with a fixed duration): a new
+          due time keeps the duration and shifts ``DTSTART``; a new duration
+          replaces ``DURATION`` with ``DTSTART`` locked.
+        * ``DUE`` without ``DTSTART``: only ``DUE`` is updated and no
+          ``DTSTART`` is invented.
+        * ``DURATION`` without ``DTSTART``: only ``DURATION`` is updated and
+          no ``DTSTART`` or ``DUE`` is added.
+
+        In every case the conflicting deadline property is removed, so the
+        serialized todo contains at most one of ``DUE`` and ``DURATION``.
+        All other VTODO properties (``UID``, ``SUMMARY``, ``STATUS``,
+        ``CATEGORIES``, alarms, custom ``X-`` properties, ...) are left
+        untouched.
+
+        :param due: The new due/deadline value (the first positional
+            argument).  This is the natural "reschedule to this time"
+            operation.
+        :param duration: An optional new duration.  For a ``DURATION``-shaped
+            todo this replaces the duration; for a ``DUE``-shaped todo with a
+            known start it switches the representation to ``DURATION``.
+        :param start: An optional new ``DTSTART``.
+        :param end: Alias for ``due`` (mirrors :attr:`end`).
+        :param preserve: ``"auto"`` (default) preserves the existing
+            combination; ``"due"`` forces the ``DUE`` representation;
+            ``"duration"`` forces the ``DURATION`` representation.
+        :param new_due: Alias for ``due``/``end``.
+        :param new_duration: Alias for ``duration``.
+        :param new_start: Alias for ``start``.
+        :param new_end: Alias for ``due``/``end``.
+        :returns: This todo, for convenient chaining.
+
+        Examples:
+
+        >>> from datetime import date, datetime
+        >>> from icalendar import Todo
+        >>> todo = Todo.from_ical(
+        ...     "BEGIN:VTODO\\n"
+        ...     "UID:no-start\\n"
+        ...     "DTSTAMP:20250101T000000Z\\n"
+        ...     "DUE;VALUE=DATE:20260101\\n"
+        ...     "SUMMARY:Pay rent\\n"
+        ...     "END:VTODO"
+        ... )
+        >>> _ = todo.reschedule(date(2026, 2, 1))
+        >>> todo["DUE"].dt
+        datetime.date(2026, 2, 1)
+        >>> "DTSTART" in todo or "DURATION" in todo
+        False
+        >>> str(todo["SUMMARY"])
+        'Pay rent'
+        >>> Todo.from_ical(todo.to_ical()).end
+        datetime.date(2026, 2, 1)
+        >>> _ = todo.reschedule(datetime(2026, 3, 1, 9))
+        >>> Todo.from_ical(todo.to_ical()).end
+        datetime.datetime(2026, 3, 1, 9, 0)
+        """
+        if due is None:
+            due = new_due if new_due is not None else new_end
+        if due is None:
+            due = end
+        if duration is None:
+            duration = new_duration
+        if start is None:
+            start = new_start
+        new_due = due
+        if preserve not in ("auto", "due", "duration", None):
+            raise ValueError(
+                f"preserve must be 'auto', 'due', or 'duration', not {preserve!r}"
+            )
+
+        has_start = "DTSTART" in self
+        has_due = "DUE" in self
+        has_duration = "DURATION" in self
+
+        if preserve == "due":
+            shape = "due"
+        elif preserve == "duration" or has_duration:
+            shape = "duration"
+        elif has_due:
+            shape = "due"
+        elif has_start:
+            shape = "start"
+        else:
+            shape = "empty"
+
+        if shape == "duration":
+            if duration is not None and not has_start and start is None:
+                # DURATION-only todo without DTSTART: keep that combination.
+                self.DURATION = duration
+            elif duration is not None and new_due is None:
+                if start is not None:
+                    self.DTSTART = start
+                self.set_duration(duration, locked="start")
+            elif new_due is not None:
+                current_duration = (
+                    duration
+                    if duration is not None
+                    else _get_component_duration(self, "DUE")
+                )
+                if start is not None:
+                    self.DTSTART = start
+                elif has_start:
+                    # Keep the duration fixed and anchor the interval at the
+                    # new due time by moving DTSTART.
+                    self.DTSTART = new_due - current_duration
+                else:
+                    # No DTSTART to anchor: preserve the no-start form by
+                    # expressing the new deadline as DUE instead.
+                    self.pop("DURATION", None)
+                    self.DUE = new_due
+                    return self
+                self.pop("DUE", None)
+                self.DURATION = current_duration
+            elif start is not None:
+                self.set_start(start, locked="duration")
+
+        elif shape == "due":
+            if new_due is not None:
+                if not has_start and start is None:
+                    # DUE-only todo without DTSTART: update DUE, stay without start.
+                    self.DUE = new_due
+                else:
+                    if start is not None:
+                        self.DTSTART = start
+                    self.set_end(new_due, locked="start")
+                    if duration is not None:
+                        self.set_duration(duration, locked="start")
+            elif start is not None:
+                self.set_start(start, locked="end")
+            elif duration is not None:
+                self.set_duration(duration, locked="start")
+
+        elif shape == "start":
+            if new_due is not None:
+                self.DUE = new_due
+            elif duration is not None:
+                self.set_duration(duration, locked="start")
+            elif start is not None:
+                self.DTSTART = start
+
+        elif shape == "empty":
+            if start is not None and new_due is not None:
+                self.DTSTART = start
+                self.DUE = new_due
+            elif start is not None and duration is not None:
+                self.DTSTART = start
+                self.DURATION = duration
+            elif new_due is not None:
+                self.DUE = new_due
+            elif duration is not None:
+                self.DURATION = duration
+            elif start is not None:
+                self.DTSTART = start
+
+        return self
 
     X_MOZ_SNOOZE_TIME = _X_MOZ_SNOOZE_TIME
     X_MOZ_LASTACK = _X_MOZ_LASTACK
